@@ -36,6 +36,67 @@ PROMPT_QML = os.path.join(PLUGIN_DIR, "pinentry", "shell.qml")
 SHELL_DIR = os.path.join(os.environ.get("OMARCHY_PATH", "/usr/share/omarchy"), "shell")
 
 
+# --- who is asking ---------------------------------------------------------
+#
+# gpg-agent does not say which program wants the key, so passwordstore-action
+# says it: --context-begin PID when a run starts, --context-end PID when it
+# ends. The card then reads "Unlock your pass vault"; for anything else (a
+# signed commit, a decrypt in a terminal) it stays general. A context whose
+# process is gone, or older than CONTEXT_MAX_AGE, is ignored, so a killed
+# helper cannot leave the wrong heading behind.
+
+CONTEXT_MAX_AGE = 900
+
+
+def context_path():
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
+    return os.path.join(runtime, "pinentry-omarchy", "context.json")
+
+
+def read_context():
+    try:
+        with open(context_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def context_begin(pid):
+    path = context_path()
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"kind": "pass", "pid": pid, "at": time.time()}, f)
+    os.replace(tmp, path)
+
+
+def context_end(pid):
+    if read_context().get("pid") == pid:
+        try:
+            os.unlink(context_path())
+        except OSError:
+            pass
+
+
+def current_context():
+    data = read_context()
+    try:
+        pid = int(data.get("pid", 0))
+        at = float(data.get("at", 0))
+    except (TypeError, ValueError):
+        return ""
+    if pid <= 0 or time.time() - at > CONTEXT_MAX_AGE:
+        return ""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return ""
+    except PermissionError:
+        pass
+    return str(data.get("kind", ""))
+
+
 def stage_config():
     """A Quickshell config root for the prompt, outside the plugin folder.
 
@@ -135,6 +196,7 @@ class Pinentry:
             "repeat": self.repeat,
             "repeatError": self.repeat_error,
             "oneButton": one_button,
+            "context": current_context(),
         }
         runtime = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
         sockdir = tempfile.mkdtemp(prefix="pinentry-omarchy.", dir=runtime)
@@ -314,6 +376,13 @@ class Pinentry:
 def main():
     if len(sys.argv) > 1 and sys.argv[1] in ("--version", "-v"):
         print("pinentry-omarchy " + VERSION)
+        return 0
+    if len(sys.argv) > 2 and sys.argv[1] in ("--context-begin", "--context-end"):
+        try:
+            pid = int(sys.argv[2])
+        except ValueError:
+            return 2
+        (context_begin if sys.argv[1] == "--context-begin" else context_end)(pid)
         return 0
     entry = Pinentry()
     entry.send("OK Pleased to meet you")
