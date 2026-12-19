@@ -74,6 +74,12 @@ live. Never install over a live `hegjon.passwordstore` checkout.
 
 ## Things that bit before
 
+- In `pinentry/shell.qml` (a standalone `qs -p` config) a bare `Color`
+  resolves to Qt 6's own global, not `qs.Commons`' singleton: every
+  `Color.polkit.*` read undefined and the card drew black on black, so typing
+  looked like nothing happened. Use `import qs.Commons as Commons` and
+  `Commons.Color.*`, as the shell's own polkit prompt does; check with the
+  headless `qs -p` run, since qmllint does not flag it.
 - `escape` is a reserved word in QML; a `function escape()` in a component
   makes the whole type unavailable ("Illegal method name").
 - The same class, and the one a merge actually produces: a member declared

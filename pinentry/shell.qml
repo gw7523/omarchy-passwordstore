@@ -3,6 +3,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // The passphrase card for pinentry-omarchy: the polkit prompt's shape (a
@@ -11,6 +12,10 @@ import qs.Ui
 // arrives in PINENTRY_OMARCHY_REQUEST (no secrets in it); the answer goes
 // back over the unix socket in PINENTRY_OMARCHY_SOCKET as one JSON object,
 // then the process quits. Commons and Ui are symlinks to the shell's.
+//
+// Colors are read as Commons.Color, never bare Color: Qt 6 has a global
+// `Color` of its own that wins the bare name in a config this small, and
+// every Color.polkit.* then reads undefined: a black card, black dots.
 ShellRoot {
   id: root
 
@@ -27,13 +32,33 @@ ShellRoot {
   readonly property string notokLabel: String(request.notok || "")
   readonly property bool oneButton: !!request.oneButton
   readonly property bool wantsPin: mode === "getpin"
+  // "pass" when passwordstore-action is the one decrypting (it says so
+  // through pinentry-omarchy --context-begin); anything else is some other
+  // gpg use (a signed commit, a terminal decrypt), so the heading stays general.
+  readonly property bool forPass: String(request.context || "") === "pass"
+  readonly property string heading: forPass ? "Unlock your pass vault"
+    : (request.title && request.title !== "Passphrase" ? String(request.title) : "GPG passphrase")
+  readonly property string subheading: forPass
+    ? "Enter your GPG passphrase to unlock the password store."
+    : "Enter the passphrase for your GPG key."
+  // gpg's description is a paragraph ("Please enter the passphrase to unlock
+  // the OpenPGP secret key: "Name <mail>" 4096-bit RSA key, ID …"). The
+  // card says what it is for; this keeps only which key, or the whole text
+  // when it does not look like that.
+  readonly property string keyLine: {
+    var d = description
+    var uid = d.match(/"([^"]+)"/)
+    var id = d.match(/\bID\s+([0-9A-Fa-f]{8,})/)
+    if (uid) return uid[1] + (id ? "  ·  " + id[1].slice(-8) : "")
+    return d.replace(/\s*\n\s*/g, " ").trim()
+  }
 
   property string fontFamily: Style.font.menuFamily
-  property color accent: Color.polkit.accent
-  property color background: Color.polkit.background
-  property color foreground: Color.polkit.text
-  property color border: Color.polkit.border
-  property color scrim: Color.polkit.scrim
+  property color accent: Commons.Color.polkit.accent
+  property color background: Commons.Color.polkit.background
+  property color foreground: Commons.Color.polkit.text
+  property color border: Commons.Color.polkit.border
+  property color scrim: Commons.Color.polkit.scrim
   readonly property int cornerRadius: Style.cornerRadius
   property int contentMargin: Style.spacing.panelPadding
   property int fieldHeight: Math.max(Style.space(42), Style.spacing.controlHeight)
@@ -42,10 +67,10 @@ ShellRoot {
   property bool done: false
 
   // Wider when gpg has something to say ("Bad Passphrase (try 2 of 3)").
-  readonly property int cardWidth: Math.min(Style.space(errorText !== "" || mismatch ? 460 : 360), Math.max(Style.space(260), panel.width - Style.gapsOut * 2))
+  readonly property int cardWidth: Math.min(Style.space(errorText !== "" || mismatch ? 480 : 420), Math.max(Style.space(260), panel.width - Style.gapsOut * 2))
   readonly property int cardHeight: {
     var h = contentMargin * 2
-    if (wantsPin) h += fieldHeight + (repeatText !== "" ? fieldHeight + Style.space(6) : 0)
+    if (wantsPin) h += headerColumn.implicitHeight + Style.space(6) * 2 + Math.max(1, Style.space(1)) + fieldHeight + (repeatText !== "" ? fieldHeight + Style.space(6) : 0)
     else h += buttonRow.implicitHeight
     return h
   }
@@ -126,7 +151,7 @@ ShellRoot {
       anchors.centerIn: parent
       color: root.background
       borderSpec: Border.surfaceSpec("polkit", root.mismatch || root.errorText !== "" ? "border-error" : "border",
-        root.mismatch || root.errorText !== "" ? Color.polkit.borderError : root.border, Math.max(1, Style.space(2)), "border-alpha")
+        root.mismatch || root.errorText !== "" ? Commons.Color.polkit.borderError : root.border, Math.max(1, Style.space(2)), "border-alpha")
       padding: root.contentMargin
 
       MouseArea { anchors.fill: parent; onClicked: if (root.wantsPin) pinInput.forceActiveFocus() }
@@ -152,6 +177,55 @@ ShellRoot {
         anchors.leftMargin: card.contentLeftInset
         spacing: Style.space(6)
 
+        // What the passphrase is for, above the field.
+        Column {
+          id: headerColumn
+          width: parent.width
+          visible: root.wantsPin
+          spacing: Style.space(3)
+          bottomPadding: Style.space(4)
+
+          Text {
+            width: parent.width
+            text: root.heading
+            textFormat: Text.PlainText
+            color: root.accent
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.heading
+            font.bold: true
+            elide: Text.ElideRight
+          }
+          Text {
+            width: parent.width
+            text: root.subheading
+            textFormat: Text.PlainText
+            color: root.foreground
+            opacity: 0.8
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.body
+            wrapMode: Text.Wrap
+          }
+          Text {
+            width: parent.width
+            visible: root.keyLine !== ""
+            text: root.keyLine
+            textFormat: Text.PlainText
+            color: root.foreground
+            opacity: 0.5
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            elide: Text.ElideMiddle
+          }
+        }
+
+        Rectangle {
+          width: parent.width
+          height: Math.max(1, Style.space(1))
+          visible: root.wantsPin
+          color: root.border
+          opacity: 0.35
+        }
+
         // The passphrase, masked like the lock screen's; Alt+R shows it.
         Row {
           width: parent.width
@@ -161,7 +235,7 @@ ShellRoot {
 
           Text {
             text: String.fromCodePoint(0xF0306)   // nf-md-key
-            color: root.mismatch || root.errorText !== "" ? Color.polkit.textError : root.accent
+            color: root.mismatch || root.errorText !== "" ? Commons.Color.polkit.textError : root.accent
             font.family: root.fontFamily
             font.pixelSize: Style.font.iconLarge
             width: Style.space(26)
@@ -203,7 +277,7 @@ ShellRoot {
               anchors.right: parent.right
               anchors.verticalCenter: parent.verticalCenter
               text: root.errorText !== "" ? root.errorText : root.promptText
-              color: root.errorText !== "" ? Color.polkit.textError : root.foreground
+              color: root.errorText !== "" ? Commons.Color.polkit.textError : root.foreground
               opacity: root.errorText !== "" ? 1 : 0.36
               font.family: root.fontFamily
               font.pixelSize: Style.font.iconLarge
@@ -231,7 +305,7 @@ ShellRoot {
 
           Text {
             text: String.fromCodePoint(0xF0306)
-            color: root.mismatch ? Color.polkit.textError : root.accent
+            color: root.mismatch ? Commons.Color.polkit.textError : root.accent
             opacity: 0.6
             font.family: root.fontFamily
             font.pixelSize: Style.font.iconLarge
@@ -257,7 +331,7 @@ ShellRoot {
               font.pixelSize: Style.font.iconLarge
               echoMode: root.revealed ? TextInput.Normal : TextInput.Password
               passwordCharacter: "•"
-              color: root.mismatch ? Color.polkit.textError : root.foreground
+              color: root.mismatch ? Commons.Color.polkit.textError : root.foreground
               cursorVisible: activeFocus
               onAccepted: root.submit()
               onTextChanged: root.mismatch = false
@@ -274,7 +348,7 @@ ShellRoot {
               anchors.right: parent.right
               anchors.verticalCenter: parent.verticalCenter
               text: root.mismatch ? String(root.request.repeatError || "Passphrases do not match") : root.repeatText.replace(/:\s*$/, "")
-              color: root.mismatch ? Color.polkit.textError : root.foreground
+              color: root.mismatch ? Commons.Color.polkit.textError : root.foreground
               opacity: root.mismatch ? 1 : 0.36
               font.family: root.fontFamily
               font.pixelSize: Style.font.iconLarge
@@ -322,9 +396,10 @@ ShellRoot {
       }
     }
 
-    // What this is about (the key, the reason), in the polkit prompt's pill.
+    // For confirmations and messages: what this is about, in the polkit
+    // prompt's pill. A passphrase card says it in its own heading instead.
     Rectangle {
-      visible: root.description !== "" || root.request.title
+      visible: !root.wantsPin && (root.description !== "" || root.request.title)
       width: Math.min(descriptionText.implicitWidth + Style.space(24), Style.space(640), panel.width - Style.gapsOut * 2)
       height: descriptionText.implicitHeight + Style.space(14)
       anchors.horizontalCenter: card.horizontalCenter
