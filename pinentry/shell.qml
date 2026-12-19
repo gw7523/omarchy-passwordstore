@@ -67,10 +67,12 @@ ShellRoot {
   property bool done: false
 
   // Wider when gpg has something to say ("Bad Passphrase (try 2 of 3)").
-  readonly property int cardWidth: Math.min(Style.space(errorText !== "" || mismatch ? 480 : 420), Math.max(Style.space(260), panel.width - Style.gapsOut * 2))
+  // The passphrase card is wider for its heading; confirmations keep their size.
+  readonly property int cardWidth: Math.min(Style.space(wantsPin ? (errorText !== "" || mismatch ? 480 : 420) : (errorText !== "" ? 460 : 360)), Math.max(Style.space(260), panel.width - Style.gapsOut * 2))
   readonly property int cardHeight: {
-    var h = contentMargin * 2
-    if (wantsPin) h += headerColumn.implicitHeight + Style.space(6) * 2 + Math.max(1, Style.space(1)) + fieldHeight + (repeatText !== "" ? fieldHeight + Style.space(6) : 0)
+    // The card's own insets: padding plus the border on each edge.
+    var h = Math.ceil(card.contentTopInset + card.contentBottomInset)
+    if (wantsPin) h += Math.ceil(headerColumn.implicitHeight) + Style.space(6) * 2 + Math.max(1, Style.space(1)) + fieldHeight + (repeatText !== "" ? fieldHeight + Style.space(6) : 0)
     else h += buttonRow.implicitHeight
     return h
   }

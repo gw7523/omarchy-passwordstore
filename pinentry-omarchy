@@ -39,6 +39,7 @@ in its owner's hands.
 import json
 import os
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -152,48 +153,134 @@ SHELL_DIR = os.path.join(os.environ.get("OMARCHY_PATH", "/usr/share/omarchy"), "
 # --- who is asking ---------------------------------------------------------
 #
 # gpg-agent does not say which program wants the key, so passwordstore-action
-# says it: --context-begin PID before `pass show`, --context-end PID after.
-# The card then reads "Unlock your pass vault"; for anything else (a signed
-# commit, a decrypt in a terminal) it stays general. A context whose process
-# is gone, or older than CONTEXT_MAX_AGE, is ignored, so a killed helper
-# cannot leave the wrong heading behind.
+# says it: --context-begin PID when a run starts, --context-end PID when it
+# ends. While a record is valid the card reads "Unlock your pass vault"; for
+# anything else (a signed commit, a decrypt in a terminal) it stays general.
+#
+# One file per run, $XDG_RUNTIME_DIR/pinentry-omarchy/context.d/<pid>, so two
+# runs never clear each other's. A record counts only when every directory on
+# the way is ours and private, the process is still the one that wrote it
+# (same uid, same /proc start time, so a reused pid does not match), and it is
+# at most CONTEXT_MAX_AGE old and not from the future. Anything else is "no
+# context": the label can only fall back to the general one, and the
+# passphrase never touches any of this.
 
 CONTEXT_MAX_AGE = 900
 
 
-def context_path():
-    return os.path.join(runtime_dir(), "context.json")
+def _private_dir(path, create):
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        if not create:
+            return False
+        try:
+            os.mkdir(path, 0o700)
+        except FileExistsError:
+            pass
+        except OSError:
+            return False
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return False
+    except OSError:
+        return False
+    return (stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid()
+            and not st.st_mode & 0o077)
+
+
+def context_dir(create=False):
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime or not _private_dir(runtime, False):
+        return None
+    path = runtime
+    for name in ("pinentry-omarchy", "context.d"):
+        path = os.path.join(path, name)
+        if not _private_dir(path, create):
+            return None
+    return path
+
+
+def _proc_identity(pid):
+    """(uid, start time) of a live process, or None."""
+    try:
+        if pid <= 0:
+            return None
+        with open("/proc/%d/stat" % pid, encoding="utf-8", errors="replace") as f:
+            fields = f.read().rsplit(")", 1)[-1].split()
+        uid = os.stat("/proc/%d" % pid).st_uid
+    except (OSError, ValueError, OverflowError):
+        return None
+    # fields[0] is stat's field 3 (state); the start time is field 22.
+    return (uid, fields[19]) if len(fields) > 19 else None
 
 
 def context_begin(pid):
-    write_json(context_path(), {"kind": "pass", "pid": pid, "at": time.time()})
-
-
-def context_end(pid):
-    data = read_json(context_path(), {})
-    if data.get("pid") == pid:
+    ident = _proc_identity(pid)
+    directory = context_dir(create=True)
+    if ident is None or ident[0] != os.getuid() or directory is None:
+        return
+    record = json.dumps({"kind": "pass", "pid": pid, "start": ident[1], "at": time.time()})
+    tmp = os.path.join(directory, ".%d.%d.%s" % (pid, os.getpid(), os.urandom(4).hex()))
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(record)
+        os.replace(tmp, os.path.join(directory, str(pid)))
+    except OSError:
         try:
-            os.unlink(context_path())
+            os.unlink(tmp)
         except OSError:
             pass
 
 
-def current_context():
-    data = read_json(context_path(), {})
+def context_end(pid):
+    directory = context_dir()
+    if directory is None:
+        return
     try:
-        pid = int(data.get("pid", 0))
-        at = float(data.get("at", 0))
-    except (TypeError, ValueError):
-        return ""
-    if pid <= 0 or time.time() - at > CONTEXT_MAX_AGE:
-        return ""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return ""
-    except PermissionError:
+        os.unlink(os.path.join(directory, str(int(pid))))
+    except (OSError, ValueError):
         pass
-    return str(data.get("kind", ""))
+
+
+def _context_valid(directory, name, now):
+    if not name.isdigit():
+        return False
+    try:
+        fd = os.open(os.path.join(directory, name), os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, encoding="utf-8") as f:
+            data = json.load(f)
+        pid = int(data["pid"])
+        age = now - float(data["at"])
+        start = str(data["start"])
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        return False
+    if pid != int(name) or data.get("kind") != "pass" or not 0 <= age <= CONTEXT_MAX_AGE:
+        return False
+    return _proc_identity(pid) == (os.getuid(), start)
+
+
+def current_context():
+    directory = context_dir()
+    if directory is None:
+        return ""
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return ""
+    now = time.time()
+    found = ""
+    for name in names:
+        if _context_valid(directory, name, now):
+            found = "pass"
+        elif name.isdigit():
+            try:
+                os.unlink(os.path.join(directory, name))   # stale: its run is gone
+            except OSError:
+                pass
+    return found
 
 
 def stage_config():
